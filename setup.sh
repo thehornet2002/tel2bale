@@ -34,34 +34,72 @@ fi
 SERVICE_NAME="tel2bale"
 GITHUB_REPO="thehornet2002/tel2bale"
 
+# Do not replace running application files or restart the bot without consent.
+SERVICE_ACTIVE=false
+if systemctl is-active --quiet "$SERVICE_NAME"; then
+    SERVICE_ACTIVE=true
+    echo -e "\n${YELLOW}The $SERVICE_NAME service is currently running.${NC}"
+    if [ ! -t 0 ]; then
+        echo -e "${RED}Cannot ask for update permission without an interactive terminal. No changes were made.${NC}"
+        exit 1
+    fi
+    read -r -p "Update the running bot from the latest main branch and restart it? (y/N): " UPDATE_RUNNING
+    if [[ ! "$UPDATE_RUNNING" =~ ^[Yy]$ ]]; then
+        echo -e "${YELLOW}Update cancelled. No changes were made.${NC}"
+        exit 0
+    fi
+fi
+
 # ==============================================================================
 # 1. Prepare Directory & Fetch Latest Source Code
 # ==============================================================================
 echo -e "\n${YELLOW}Step 1: Preparing workspace and fetching source code...${NC}"
 
-if [ -f "main.py" ] && [ -f "requirements.txt" ]; then
+SERVICE_APP_DIR=$(systemctl show "$SERVICE_NAME" --property=WorkingDirectory --value 2>/dev/null || true)
+if [ "$SERVICE_ACTIVE" = true ]; then
+    if [ -z "$SERVICE_APP_DIR" ] || [ ! -d "$SERVICE_APP_DIR/.git" ] || \
+        [ ! -f "$SERVICE_APP_DIR/main.py" ] || [ ! -f "$SERVICE_APP_DIR/requirements.txt" ]; then
+        echo -e "${RED}Could not safely locate the active service's Git checkout. No update was attempted.${NC}"
+        exit 1
+    fi
+    APP_DIR="$SERVICE_APP_DIR"
+    echo -e "${GREEN}✓ Detected installed project from the $SERVICE_NAME service: $APP_DIR${NC}"
+elif [ -n "$SERVICE_APP_DIR" ] && [ -f "$SERVICE_APP_DIR/main.py" ] && [ -f "$SERVICE_APP_DIR/requirements.txt" ]; then
+    APP_DIR="$SERVICE_APP_DIR"
+    echo -e "${GREEN}✓ Detected installed project from the $SERVICE_NAME service: $APP_DIR${NC}"
+elif [ -f "main.py" ] && [ -f "requirements.txt" ]; then
     APP_DIR="$(pwd)"
     echo -e "${GREEN}✓ Detected existing project directory: $APP_DIR${NC}"
-    if [ -d ".git" ]; then
-        echo -e "${BLUE}Fetching latest git commits...${NC}"
-        git pull origin main || echo -e "${YELLOW}Warning: git pull encountered an issue. Continuing with current local copy.${NC}"
-    fi
 else
     APP_DIR="/opt/tel2bale"
-    mkdir -p "$APP_DIR"
+fi
+
+if [ -d "$APP_DIR/.git" ]; then
     cd "$APP_DIR"
-    if [ -d ".git" ]; then
-        echo -e "${BLUE}Updating existing repository at $APP_DIR...${NC}"
-        git pull origin main || echo -e "${YELLOW}Warning: git pull encountered an issue. Continuing with current local copy.${NC}"
-    else
-        echo -e "${BLUE}Cloning repository from GitHub...${NC}"
-        apt-get update -qq 2>/dev/null || true
-        apt-get install -y -qq git curl jq 2>/dev/null || apt-get install -y git curl jq
-        if ! git clone "https://github.com/$GITHUB_REPO.git" "$APP_DIR"; then
-            echo -e "${YELLOW}Git clone failed, downloading release archive...${NC}"
-            curl --fail --show-error --location "https://github.com/$GITHUB_REPO/archive/refs/heads/main.tar.gz" | tar -xz --strip-components=1 -C "$APP_DIR"
-        fi
+    ORIGIN_URL=$(git remote get-url origin 2>/dev/null || true)
+    case "$ORIGIN_URL" in
+        "https://github.com/$GITHUB_REPO"|"https://github.com/$GITHUB_REPO.git"|"git@github.com:$GITHUB_REPO.git")
+            ;;
+        *)
+            echo -e "${RED}The Git origin in $APP_DIR does not match https://github.com/$GITHUB_REPO. Refusing to update the wrong repository.${NC}"
+            exit 1
+            ;;
+    esac
+    if [ -n "$(git status --porcelain)" ]; then
+        echo -e "${RED}Local changes were found in $APP_DIR. Commit or safely back them up before updating; no files were overwritten.${NC}"
+        exit 1
     fi
+    echo -e "${BLUE}Updating to the latest main branch with a fast-forward-only pull...${NC}"
+    git pull --ff-only origin main
+elif [ -e "$APP_DIR" ] && [ -n "$(ls -A "$APP_DIR" 2>/dev/null)" ]; then
+    echo -e "${RED}$APP_DIR exists but is not a Git checkout. Refusing to overwrite its contents.${NC}"
+    exit 1
+else
+    echo -e "${BLUE}Cloning repository from GitHub...${NC}"
+    apt-get update -qq 2>/dev/null || apt-get update
+    apt-get install -y git curl jq
+    mkdir -p "$(dirname "$APP_DIR")"
+    git clone --branch main "https://github.com/$GITHUB_REPO.git" "$APP_DIR"
 fi
 
 cd "$APP_DIR"
