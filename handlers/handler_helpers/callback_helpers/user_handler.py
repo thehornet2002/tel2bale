@@ -291,13 +291,13 @@ async def user_download_media_prompt(message: Message, user_id: int) -> None:
     """Prompt user to send a media URL for downloading."""
     await set_state(user_id, "waiting_media_link")
     text = (
-        "📥 **دانلود چندرسانه‌ای و ارسال به بله**\n\n"
+        "📥 **دانلود چندرسانه‌ای**\n\n"
         "لطفاً لینک ویدیو، پست یا آهنگ مورد نظر خود را ارسال فرمایید:\n"
         "• **YouTube**: ویدیوها و شورتز با انتخاب کیفیت\n"
         "• **Instagram**: ریلز، پست‌ها و IGTV\n"
         "• **Spotify**: دانلود آهنگ‌ها با کیفیت صوتی بالا\n"
-        "• **سایر سایت‌ها**: تیک‌تاک، ساندکلاد، توییتر/X و...\n\n"
-        "💡 *پس از ارسال لینک، منوی انتخاب کیفیت نمایش داده خواهد شد.*"
+        "• **سایر سایت‌های پشتیبانی‌شده**: تیک‌تاک، ساندکلاد، توییتر/X\n\n"
+        "💡 *پس از انتخاب کیفیت، مقصد ارسال (تلگرام، بله یا S3 آروان) را انتخاب کنید.*"
     )
     await _send_or_edit(message=message, text=text, reply_markup=build_back_keyboard())
 

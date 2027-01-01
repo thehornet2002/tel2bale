@@ -21,7 +21,7 @@ It is particularly valuable in environments where direct access to Telegram is r
 
 ### Media Forwarding Workflow:
 - Files smaller than or equal to `TEL_MAX_FILE_SIZE` (default 20MB) are directly uploaded and sent to Bale API.
-- Files exceeding this threshold are uploaded to **Arvan Cloud S3-compatible object storage**, and an expiring presigned download link is sent to the Bale destination.
+- Files exceeding this threshold are uploaded to **Arvan Cloud S3-compatible object storage** by default. When an administrator enables ZIP-part delivery, users can choose Bale ZIP parts instead; if S3 is not configured, enabled ZIP-part delivery is used directly.
 - User bandwidth is strictly managed through an atomic SQLite/database quota reservation system.
 - Database access is non-blocking (`aiosqlite`) with in-memory RAM caching and **Redis** state storage for maximum throughput.
 
@@ -33,6 +33,8 @@ It is particularly valuable in environments where direct access to Telegram is r
   - **YouTube**: Download videos and shorts with selectable resolutions (1080p, 720p, 480p, 360p) or extract audio (MP3).
   - **Instagram**: Seamless download of Reels, Posts, and IGTV.
   - **Spotify**: Fast track metadata extraction and high-quality MP3 audio download.
+  - **TikTok, SoundCloud, and X/Twitter**: Direct downloads for public links supported by yt-dlp.
+  - Downloaded media can be uploaded to the Telegram chat, sent directly to Bale, stored on Arvan S3, or (when enabled by an administrator) sent to Bale as numbered ZIP parts.
   - **Strict Domain Protection**: Strict allowlist limiting connections to authorized official domains with anti-SSRF protections.
 - **Global Cookie Management**:
   - Admin `cookies.txt` support with 0600 file permissions for overcoming age-restrictions and bot-detection challenges.
@@ -61,6 +63,7 @@ It is particularly valuable in environments where direct access to Telegram is r
   - Global and per-user download volume quotas.
   - Registration limits (total users and active users capacity).
   - Cookie file upload and deletion.
+  - Optional ZIP-part delivery toggle for downloaded media (disabled by default).
   - Mandatory channel join enforcement with public/private link resolution.
   - Database backup file export directly inside Telegram chat.
   - Live donation link customization.

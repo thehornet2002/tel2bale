@@ -3,12 +3,17 @@ import os
 from pyrogram.types import Message
 
 from db.backup import create_database_backup_async
+from db import model_async
 from db.model_async import get_top_users, set_state
 from handlers.handler_helpers.callback_helpers.decorators import admin_required
 from utils.keyboards import (
     build_cancel_reply_keyboard,
     build_management_keyboard,
+    build_split_upload_settings_keyboard,
 )
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 @admin_required
@@ -20,6 +25,27 @@ async def management(message: Message, user_id: int) -> None:
 
 # back_to_management aliases directly to management
 back_to_management = management
+
+
+@admin_required
+async def split_upload_settings(message: Message, user_id: int) -> None:
+    enabled = model_async.is_split_upload_enabled()
+    text = (
+        "📦 **تنظیمات ارسال فایل‌های بزرگ**\n\n"
+        f"ارسال فایل به بله در پارت‌های ZIP: {'🟢 فعال' if enabled else '🔴 غیرفعال'}\n"
+        "این قابلیت به‌صورت پیش‌فرض خاموش است. هنگام تنظیم S3، کاربر می‌تواند بین S3 و ارسال پارت‌ها به بله انتخاب کند."
+    )
+    keyboard = build_split_upload_settings_keyboard(enabled)
+    try:
+        await message.edit_text(text, reply_markup=keyboard)
+    except Exception:
+        await message.reply_text(text, reply_markup=keyboard)
+
+
+@admin_required
+async def toggle_split_upload(message: Message, user_id: int) -> None:
+    await model_async.set_split_upload_enabled(not model_async.is_split_upload_enabled())
+    await split_upload_settings(message, user_id)
 
 
 @admin_required

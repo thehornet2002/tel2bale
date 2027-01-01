@@ -6,7 +6,6 @@ import secrets
 from pyrogram.types import Message
 from db import model_async
 from services.bale_service import bale_bot
-from services import s3_service
 from services.quota_service import check_and_update_quota, rollback_quota, finalize_quota
 from utils.keyboards import build_back_keyboard
 from config import MAX_FILE_SIZE, IN_MEMORY
@@ -33,6 +32,19 @@ def format_bale_error(error: Exception) -> str:
 
 
 async def forward(message: Message, user_id: int, bypass_captcha: bool = False):
+    if message.text:
+        text_val = message.text.strip()
+        from services.downloader_service import is_media_url
+        if is_media_url(text_val):
+            from handlers.handler_helpers.message_helpers.media_handler import handle_media_link_request
+            try:
+                if await handle_media_link_request(message, user_id, text_val):
+                    return
+            except Exception as error:
+                logger.error(f"[FORWARD] Media link processing failed for user {user_id}: {error}")
+                await message.reply_text("❌ خطا در بررسی لینک دانلود. لطفاً دوباره تلاش کنید.")
+                return
+
     bale_id = await model_async.get_bale_id(user_id)
     if not bale_id:
         await model_async.set_state(user_id, state='home')
@@ -49,13 +61,15 @@ async def forward(message: Message, user_id: int, bypass_captcha: bool = False):
     # 1. Handle Non-Media Messages First
     try:
         if message.text:
-            text_val = message.text.strip()
-            # Intercept media URLs (YouTube, Instagram, Spotify, etc.) for download quality selection
-            from services.downloader_service import is_media_url
-            if is_media_url(text_val):
-                from handlers.handler_helpers.message_helpers.media_handler import handle_media_link_request
-                if await handle_media_link_request(message, user_id, text_val):
-                    return
+            if len(message.text) > 4096:
+                from handlers.handler_helpers.message_helpers.large_file_handler import handle_large_message
+                await handle_large_message(
+                    message,
+                    user_id,
+                    len(message.text.encode("utf-8")),
+                    text_payload=message.text,
+                )
+                return
 
             await bale_bot.send_message(bot_token, bale_id, message.text)
             return await message.reply_text('پیام با موفقیت ارسال شد.')
@@ -88,74 +102,15 @@ async def forward(message: Message, user_id: int, bypass_captcha: bool = False):
 
     file_size = getattr(media_obj, 'file_size', 0)
 
-    # Check S3 prerequisites early before reserving quota if file exceeds MAX_FILE_SIZE
     if file_size > MAX_FILE_SIZE:
-        access_key = await model_async.get_access_key(user_id)
-        secret_key = await model_async.get_secret_key(user_id)
-        s3_endpoint = await model_async.get_s3_endpoint(user_id)
-        if not access_key or not secret_key or not s3_endpoint:
-            await model_async.set_state(user_id, state='home')
-            return await message.reply_text(
-                'حجم فایل بالاتر از سقف ارسال مستقیم است. لطفاً ابتدا اطلاعات S3 خود را تنظیم کنید.',
-                reply_markup=build_back_keyboard()
-            )
+        from handlers.handler_helpers.message_helpers.large_file_handler import handle_large_message
+        await handle_large_message(message, user_id, file_size)
+        return
 
     res_id = f"fwd_{secrets.token_urlsafe(24)}"
     has_quota = await check_and_update_quota(user_id, file_size, reservation_id=res_id)
     if not has_quota:
         return await message.reply_text('حجم مجاز شما به اتمام رسیده است.')
-
-    # 2.5 Large File → Upload to S3 and send link
-    if file_size > MAX_FILE_SIZE:
-        file_path = None
-        try:
-            s3_connection = await s3_service.create_connection(access_key, secret_key)
-
-            # Save status message reference for updates
-            status_msg = await message.reply_text('درحال دانلود ...')
-            file_path = await message.download(in_memory=False)
-            object_name = os.path.basename(file_path)
-
-            await status_msg.edit_text('درحال آپلود ...')
-            link = await s3_service.upload_file(
-                session=s3_connection,
-                file_path=file_path,
-                endpoint_url=s3_endpoint,
-                user_id=user_id,
-            )
-            result_msg = 'لینک موقت (۱۵ دقیقه‌ای) :' + '\n' + link
-            await bale_bot.send_message(bot_token, bale_id, result_msg)
-            await status_msg.edit_text(result_msg)
-
-            if message.caption:
-                await bale_bot.send_message(bot_token, bale_id, message.caption)
-
-            await finalize_quota(res_id)
-            return  # Successful: return early
-
-        except s3_service.S3StorageQuotaExceeded:
-            await rollback_quota(user_id, file_size, reservation_id=res_id)
-            from utils.keyboards import build_s3_purge_confirmation_keyboard
-            await message.reply_text(
-                "⚠️ **فضای باکت S3 شما تکمیل شده است!**\n\n"
-                "آیا مایلید محتویات قدیمی باکت S3 پاکسازی شود تا فضای جدید باز شود؟",
-                reply_markup=build_s3_purge_confirmation_keyboard()
-            )
-            return
-
-        except Exception as e:
-            await rollback_quota(user_id, file_size, reservation_id=res_id)
-            logger.error(f"[FORWARD] S3 upload error for user {user_id}: {e}")
-            await message.reply_text("❌ خطا در فرآیند آپلود به فضای ابری S3. لطفاً تنظیمات S3 خود را بررسی فرمایید.")
-            return  # Prevent fallthrough to direct forwarding
-
-        finally:
-            if file_path and os.path.exists(file_path):
-                try:
-                    os.remove(file_path)
-                    logger.info(f"Cleanup: Temporary file {file_path} deleted.")
-                except Exception as cleanup_error:
-                    logger.error(f"Cleanup Error: Could not delete {file_path}. {cleanup_error}")
 
     # 3. Download and Forward Media
     file = None

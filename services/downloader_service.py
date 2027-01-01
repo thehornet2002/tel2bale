@@ -38,6 +38,18 @@ SPOTIFY_REGEX = re.compile(
     r"^(?:https?://)?(?:open\.spotify\.com|spotify\.link)/(?:track|album|playlist|intl-[a-z]{2}/track)/([\w\-]+)",
     re.IGNORECASE,
 )
+TIKTOK_REGEX = re.compile(
+    r"^(?:https?://)?(?:www\.|m\.|vm\.|vt\.)?tiktok\.com/",
+    re.IGNORECASE,
+)
+SOUNDCLOUD_REGEX = re.compile(
+    r"^(?:https?://)?(?:www\.)?soundcloud\.com/",
+    re.IGNORECASE,
+)
+TWITTER_REGEX = re.compile(
+    r"^(?:https?://)?(?:(?:www|mobile)\.)?(?:twitter\.com|x\.com)/",
+    re.IGNORECASE,
+)
 GENERIC_URL_REGEX = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 # Allowed media file extensions
@@ -98,6 +110,9 @@ def is_media_url(text: str) -> bool:
         YOUTUBE_REGEX.search(text)
         or INSTAGRAM_REGEX.search(text)
         or SPOTIFY_REGEX.search(text)
+        or TIKTOK_REGEX.search(text)
+        or SOUNDCLOUD_REGEX.search(text)
+        or TWITTER_REGEX.search(text)
     )
 
 
@@ -117,6 +132,12 @@ def detect_platform(url: str) -> str:
         return "instagram"
     if SPOTIFY_REGEX.search(url):
         return "spotify"
+    if TIKTOK_REGEX.search(url):
+        return "tiktok"
+    if SOUNDCLOUD_REGEX.search(url):
+        return "soundcloud"
+    if TWITTER_REGEX.search(url):
+        return "twitter"
     return "generic"
 
 
@@ -127,8 +148,23 @@ ALLOWED_MEDIA_DOMAINS = (
     "youtu.be",
     "instagram.com",
     "www.instagram.com",
+    "instagr.am",
+    "www.instagr.am",
     "open.spotify.com",
     "spotify.link",
+    "tiktok.com",
+    "www.tiktok.com",
+    "m.tiktok.com",
+    "vm.tiktok.com",
+    "vt.tiktok.com",
+    "soundcloud.com",
+    "www.soundcloud.com",
+    "twitter.com",
+    "www.twitter.com",
+    "mobile.twitter.com",
+    "x.com",
+    "www.x.com",
+    "mobile.x.com",
 )
 
 

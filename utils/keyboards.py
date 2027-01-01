@@ -69,6 +69,7 @@ def build_management_keyboard() -> ReplyKeyboardMarkup:
     """Full administrative panel in bottom ReplyKeyboardMarkup."""
     rows = [
         [KeyboardButton("💾 دریافت دیتابیس"), KeyboardButton("📊 ۱۰ کاربر پرمصرف")],
+        [KeyboardButton("📦 تنظیمات ارسال تکه‌ای")],
         [KeyboardButton("🎫 تیکت‌های پشتیبانی"), KeyboardButton("🗂 موضوعات تیکت")],
         [KeyboardButton("📊 مدیریت نظرسنجی‌ها"), KeyboardButton("➕ نظرسنجی جدید")],
         [KeyboardButton("🔐 تنظیمات کپچا"), KeyboardButton("🍪 مدیریت کوکی‌ها")],
@@ -419,6 +420,31 @@ def build_captcha_settings_keyboard(
             InlineKeyboardButton(text="🔙 بازگشت به مدیریت", callback_data="back_to_management"),
         ]
     ])
+
+
+def build_split_upload_settings_keyboard(enabled: bool) -> InlineKeyboardMarkup:
+    status = "🟢 فعال" if enabled else "🔴 غیرفعال"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(
+            text=f"📦 ارسال ZIP تکه‌ای: {status}",
+            callback_data="adm_toggle_split_upload",
+        )],
+        [InlineKeyboardButton(text="🔙 بازگشت به مدیریت", callback_data="back_to_management")],
+    ])
+
+
+def build_delivery_destination_keyboard(
+    token: str,
+    destinations: list[tuple[str, str]],
+    callback_prefix: str = "dl_dest",
+) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=label, callback_data=f"{callback_prefix}:{token}:{destination}")]
+        for label, destination in destinations
+    ]
+    cancel_prefix = "fw_cancel" if callback_prefix == "fw_dest" else "dl_cancel"
+    rows.append([InlineKeyboardButton(text="❌ انصراف", callback_data=f"{cancel_prefix}:{token}")])
+    return InlineKeyboardMarkup(rows)
 
 
 def build_media_quality_keyboard(media_token: str, platform: str, qualities: list) -> InlineKeyboardMarkup:
