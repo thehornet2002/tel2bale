@@ -34,6 +34,34 @@ fi
 SERVICE_NAME="tel2bale"
 GITHUB_REPO="thehornet2002/tel2bale"
 
+normalize_github_origin() {
+    local origin_url="$1"
+    local repository_path
+
+    origin_url="${origin_url,,}"
+    case "$origin_url" in
+        https://github.com/*)
+            repository_path="${origin_url#https://github.com/}"
+            ;;
+        git@github.com:*)
+            repository_path="${origin_url#git@github.com:}"
+            ;;
+        ssh://git@github.com/*)
+            repository_path="${origin_url#ssh://git@github.com/}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    repository_path="${repository_path%/}"
+    repository_path="${repository_path%.git}"
+    if [[ "$repository_path" == *"?"* || "$repository_path" == *"#"* ]]; then
+        return 1
+    fi
+    printf '%s' "$repository_path"
+}
+
 # Do not replace running application files or restart the bot without consent.
 SERVICE_ACTIVE=false
 if systemctl is-active --quiet "$SERVICE_NAME"; then
@@ -77,14 +105,12 @@ fi
 if [ -d "$APP_DIR/.git" ]; then
     cd "$APP_DIR"
     ORIGIN_URL=$(git remote get-url origin 2>/dev/null || true)
-    case "$ORIGIN_URL" in
-        "https://github.com/$GITHUB_REPO"|"https://github.com/$GITHUB_REPO.git"|"git@github.com:$GITHUB_REPO.git")
-            ;;
-        *)
-            echo -e "${RED}The Git origin in $APP_DIR does not match https://github.com/$GITHUB_REPO. Refusing to update the wrong repository.${NC}"
-            exit 1
-            ;;
-    esac
+    NORMALIZED_ORIGIN=$(normalize_github_origin "$ORIGIN_URL" || true)
+    if [ "$NORMALIZED_ORIGIN" != "$GITHUB_REPO" ]; then
+        echo -e "${RED}The Git origin in $APP_DIR does not match https://github.com/$GITHUB_REPO. Refusing to update the wrong repository.${NC}"
+        echo -e "${YELLOW}Configured origin: ${ORIGIN_URL:-<missing>}${NC}"
+        exit 1
+    fi
     if [ -n "$(git status --porcelain)" ]; then
         echo -e "${RED}Local changes were found in $APP_DIR. Commit or safely back them up before updating; no files were overwritten.${NC}"
         exit 1
