@@ -93,7 +93,7 @@ This automated setup script installs Python, system libraries (`ffmpeg`, `build-
 bash <(curl -Ls https://raw.githubusercontent.com/thehornet2002/tel2bale/main/setup.sh)
 ```
 
-If the `tel2bale` service is already running, the script asks before updating the application and restarting it. Declining leaves the running service untouched. Updates use a fast-forward-only Git pull and stop safely if the checkout has local changes or points to a different repository. Run the installer from an interactive terminal so it can request permission.
+If the `tel2bale` service is already running, the script asks before updating the application and restarting it. Declining leaves the running service untouched. Updates use a fast-forward-only Git pull and stop safely if the checkout has local changes or points to a different repository. Standard GitHub HTTPS and SSH origin URLs are supported. Run the installer from an interactive terminal so it can request permission.
 
 If not logged in as root:
 ```bash
