@@ -20,8 +20,10 @@
 It is particularly valuable in environments where direct access to Telegram is restricted or limited. Users can send their texts, photos, videos, voices, or large files to the Telegram bot, which securely and automatically delivers them to the configured Bale destination.
 
 ### Media Forwarding Workflow:
-- Files smaller than or equal to `TEL_MAX_FILE_SIZE` (default 20MB) are directly uploaded and sent to Bale API.
-- Files exceeding this threshold are uploaded to **Arvan Cloud S3-compatible object storage** by default. When an administrator enables ZIP-part delivery, users can choose Bale ZIP parts instead; if S3 is not configured, enabled ZIP-part delivery is used directly.
+- Files smaller than or equal to `TEL_MAX_FILE_SIZE` (default 20MB) are sent directly to Bale.
+- Oversized files use Arvan S3 when it is configured and ZIP-part delivery is disabled. When an administrator enables ZIP-part delivery, users with S3 configured can choose between S3 and numbered ZIP parts sent to Bale; without S3, the enabled ZIP option is used directly. If neither destination is available, the bot explains how to enable/configure one.
+- Text longer than Telegram's 4,096-character message limit is delivered as a text file using the same S3/ZIP-part choices.
+- Each numbered ZIP archive contains one file chunk and a `PART.txt` note. Extract the payload files and concatenate them in part-number order to reconstruct the original file.
 - User bandwidth is strictly managed through an atomic SQLite/database quota reservation system.
 - Database access is non-blocking (`aiosqlite`) with in-memory RAM caching and **Redis** state storage for maximum throughput.
 
@@ -34,7 +36,7 @@ It is particularly valuable in environments where direct access to Telegram is r
   - **Instagram**: Seamless download of Reels, Posts, and IGTV.
   - **Spotify**: Fast track metadata extraction and high-quality MP3 audio download.
   - **TikTok, SoundCloud, and X/Twitter**: Direct downloads for public links supported by yt-dlp.
-  - Downloaded media can be uploaded to the Telegram chat, sent directly to Bale, stored on Arvan S3, or (when enabled by an administrator) sent to Bale as numbered ZIP parts.
+  - After choosing a quality, users can upload downloaded media to the current Telegram chat, send it to Bale, or store it on Arvan S3. Oversized Bale deliveries use numbered ZIP parts when enabled by an administrator; otherwise they require S3.
   - **Strict Domain Protection**: Strict allowlist limiting connections to authorized official domains with anti-SSRF protections.
 - **Global Cookie Management**:
   - Admin `cookies.txt` support with 0600 file permissions for overcoming age-restrictions and bot-detection challenges.
@@ -63,7 +65,7 @@ It is particularly valuable in environments where direct access to Telegram is r
   - Global and per-user download volume quotas.
   - Registration limits (total users and active users capacity).
   - Cookie file upload and deletion.
-  - Optional ZIP-part delivery toggle for downloaded media (disabled by default).
+  - Optional ZIP-part delivery toggle for oversized forwarded files, long messages, and downloaded media (disabled by default).
   - Mandatory channel join enforcement with public/private link resolution.
   - Database backup file export directly inside Telegram chat.
   - Live donation link customization.
@@ -279,15 +281,17 @@ tel2bale/
 │       └── message_helpers/
 │           ├── admin_handler.py
 │           ├── forward_handler.py
+│           ├── large_file_handler.py
 │           ├── captcha_handler.py
 │           ├── media_handler.py
 │           └── user_handler.py
 │
 ├── services/
 │   ├── bale_service.py          # Bale API client with retry mechanism and binary handling
+│   ├── archive_service.py       # Numbered ZIP-part creation and temporary-file cleanup
 │   ├── s3_service.py            # Arvan Cloud S3 integration and presigned URL generation
 │   ├── quota_service.py         # Atomic download quota verification and rollback
-│   ├── downloader_service.py    # Multi-platform media downloader (YouTube, Spotify, Instagram)
+│   ├── downloader_service.py    # Multi-platform media downloader (YouTube, Spotify, Instagram, TikTok, etc.)
 │   ├── cookie_service.py        # Global Netscape cookies manager
 │   ├── turnstile_service.py     # Cloudflare Turnstile verification integration
 │   └── captcha_service.py       # High-security sinusoidal distorted image captcha engine
@@ -299,7 +303,8 @@ tel2bale/
 │   └── parser.py                # URL validation with anti-SSRF protections
 │
 └── tests/
-    └── test_self_check.py       # Comprehensive internal test and security validation suite
+    ├── test_archive_service.py  # ZIP-part creation and cleanup tests
+    └── test_self_check.py       # Application, settings, and security checks
 ```
 
 ---
@@ -308,6 +313,7 @@ tel2bale/
 
 Administrators can access the management panel at any time by sending `/admin` or `/panel` in private chat:
 
+- 📦 **ZIP-Part Delivery**: Open **📦 تنظیمات ارسال تکه‌ای** in the admin panel to enable or disable numbered ZIP-part delivery. It is off by default. When enabled, users without S3 configured can send oversized files to Bale in parts; when S3 is configured, they can choose S3 or Bale ZIP parts.
 - 💾 **Database Backup**: Generates an SQLite database backup file and delivers it in Telegram chat.
 - 🎫 **Support Tickets**: Browse tickets filtered by status (Pending, Answered, All), view details, and reply directly.
 - 🗂 **Ticket Categories**: Add categories (Normal or Anonymous modes) and archive/delete them.
@@ -327,9 +333,10 @@ Administrators can access the management panel at any time by sending `/admin` o
 
 ## 🧪 Testing & Verification
 
-Run the test suite:
+After installing application dependencies with `python -m pip install -r requirements.txt`, install the test-only tools and run the suite from the repository root:
 ```bash
-python tests/test_self_check.py
+python -m pip install pytest pytest-asyncio
+python -m pytest -q --asyncio-mode=auto tests
 ```
 
 ---
