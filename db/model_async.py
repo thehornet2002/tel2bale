@@ -63,6 +63,7 @@ _CAPTCHA_DOWNLOAD_ENABLED: bool = False
 _CAPTCHA_CONFIG_ENABLED: bool = False
 _CAPTCHA_DIFFICULTY: int = 3
 _CAPTCHA_LENGTH: int = 5
+_SPLIT_UPLOAD_ENABLED: bool = False
 
 # =========================
 # Tables & Settings
@@ -302,7 +303,7 @@ async def init_cache() -> None:
         for admin_id in admin_ids:
             _WHITELIST_USERS.add(admin_id)
 
-    global _CAPTCHA_TICKET_ENABLED, _CAPTCHA_POLL_ENABLED, _CAPTCHA_FILE_ENABLED, _CAPTCHA_DOWNLOAD_ENABLED, _CAPTCHA_CONFIG_ENABLED, _CAPTCHA_DIFFICULTY, _CAPTCHA_LENGTH
+    global _CAPTCHA_TICKET_ENABLED, _CAPTCHA_POLL_ENABLED, _CAPTCHA_FILE_ENABLED, _CAPTCHA_DOWNLOAD_ENABLED, _CAPTCHA_CONFIG_ENABLED, _CAPTCHA_DIFFICULTY, _CAPTCHA_LENGTH, _SPLIT_UPLOAD_ENABLED
     saved_ct = await get_setting("captcha_ticket_enabled", "true")
     _CAPTCHA_TICKET_ENABLED = (saved_ct.lower() == "true")
     saved_cp = await get_setting("captcha_poll_enabled", "false")
@@ -313,6 +314,8 @@ async def init_cache() -> None:
     _CAPTCHA_DOWNLOAD_ENABLED = (saved_cd.lower() == "true")
     saved_cc = await get_setting("captcha_config_enabled", "false")
     _CAPTCHA_CONFIG_ENABLED = (saved_cc.lower() == "true")
+    saved_split_upload = await get_setting("split_upload_enabled", "false")
+    _SPLIT_UPLOAD_ENABLED = (saved_split_upload.lower() == "true")
 
     saved_diff = await get_setting("captcha_difficulty", "3")
     try:
@@ -1581,6 +1584,22 @@ def get_whitelist_users() -> list[int]:
 # =========================
 # Captcha Settings
 # =========================
+
+def is_split_upload_enabled() -> bool:
+    return _SPLIT_UPLOAD_ENABLED
+
+
+async def set_split_upload_enabled(enabled: bool) -> bool:
+    global _SPLIT_UPLOAD_ENABLED
+    previous = _SPLIT_UPLOAD_ENABLED
+    _SPLIT_UPLOAD_ENABLED = enabled
+    try:
+        await set_setting("split_upload_enabled", str(enabled).lower())
+        return True
+    except Exception:
+        _SPLIT_UPLOAD_ENABLED = previous
+        raise
+
 
 def is_captcha_ticket_enabled() -> bool:
     return _CAPTCHA_TICKET_ENABLED

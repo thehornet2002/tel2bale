@@ -75,6 +75,7 @@ from handlers.handler_helpers.callback_helpers.admin.core_handler import (
     management,
     set_max_active_users,
     set_max_users,
+    toggle_split_upload,
     show_10_high,
 )
 from handlers.handler_helpers.callback_helpers.admin.limit_handler import (
@@ -119,6 +120,7 @@ CALLBACK_ROUTES = {
     "adm_add_cat_btn": admin_start_add_category,
     "help": help,
     "management": management,
+    "adm_toggle_split_upload": toggle_split_upload,
 
     # backs
     "back": back,
@@ -167,6 +169,7 @@ CALLBACK_ROUTES = {
 
 ADMIN_CALLBACK_NAMES = {
     "management",
+    "adm_toggle_split_upload",
     "back_to_management",
     "get_db",
     "ban_bale_id",
@@ -458,6 +461,39 @@ async def callback_handler(client: Client, callback: CallbackQuery) -> None:
         except Exception as e:
             logger.error(f"[CALLBACK] Media download callback error: {e}")
             await callback.answer("خطا در پردازش درخواست دانلود.", show_alert=True)
+            return
+
+    if callback.data.startswith("fw_dest:"):
+        try:
+            _, token, destination = callback.data.split(":", 2)
+            from handlers.handler_helpers.message_helpers.large_file_handler import execute_pending_forward
+            await execute_pending_forward(callback, user_id, token, destination)
+            return
+        except Exception as e:
+            logger.error(f"[CALLBACK] File forwarding callback error: {e}")
+            await callback.answer("خطا در پردازش درخواست ارسال فایل.", show_alert=True)
+            return
+
+    if callback.data.startswith("fw_cancel:"):
+        try:
+            _, token = callback.data.split(":", 1)
+            from handlers.handler_helpers.message_helpers.large_file_handler import cancel_pending_forward
+            await cancel_pending_forward(callback, user_id, token)
+            return
+        except Exception as e:
+            logger.error(f"[CALLBACK] File forwarding cancellation error: {e}")
+            await callback.answer("خطا در لغو ارسال فایل.", show_alert=True)
+            return
+
+    if callback.data.startswith("dl_dest:"):
+        try:
+            _, token, destination = callback.data.split(":", 2)
+            from handlers.handler_helpers.message_helpers.media_handler import execute_media_download
+            await execute_media_download(callback, user_id, token, destination=destination)
+            return
+        except Exception as e:
+            logger.error(f"[CALLBACK] Media destination callback error: {e}")
+            await callback.answer("خطا در پردازش مقصد ارسال.", show_alert=True)
             return
 
     if callback.data.startswith("dl_send_text:"):

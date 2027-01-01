@@ -18,12 +18,46 @@ class DummyMessage:
     def __init__(self, text):
         self.text = text
         self.replied = []
+        self.reply_markup = None
 
     async def reply_text(self, text, **kwargs):
         self.replied.append(text)
+        self.reply_markup = kwargs.get("reply_markup")
 
 
-async def test_parser():
+class DummyCallbackMessage:
+    def __init__(self):
+        self.edits = []
+        self.uploads = []
+
+    async def edit_text(self, text, **kwargs):
+        self.edits.append(text)
+
+    async def reply_video(self, path, **kwargs):
+        self.uploads.append((path, kwargs))
+
+
+class DummyCallback:
+    def __init__(self):
+        self.message = DummyCallbackMessage()
+        self.answers = []
+
+    async def answer(self, *args, **kwargs):
+        self.answers.append((args, kwargs))
+
+
+async def test_parser(monkeypatch):
+    import socket
+    import utils.parser as parser
+
+    monkeypatch.setattr(
+        parser.socket,
+        "getaddrinfo",
+        lambda host, port, type: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))
+        ],
+    )
+
     # Public URLs
     assert await validate_public_https_url("https://s3.ir-thr-at1.arvanstorage.ir") is not False
     # Blocked URLs (localhost, private IP)
@@ -61,6 +95,13 @@ async def test_valid_id():
 
 async def test_db_operations():
     await model_async.create_tables()
+
+    await model_async.set_split_upload_enabled(False)
+    assert model_async.is_split_upload_enabled() is False
+    await model_async.set_split_upload_enabled(True)
+    assert model_async.is_split_upload_enabled() is True
+    assert await model_async.get_setting("split_upload_enabled") == "true"
+    await model_async.set_split_upload_enabled(False)
 
     # Settings test
     await model_async.set_setting("test_key", "test_value")
@@ -349,11 +390,13 @@ async def test_security_guards():
     assert model_async.is_captcha_file_enabled() is False
 
 
-async def test_downloader_and_cookies():
+async def test_downloader_and_cookies(monkeypatch):
+    from services import downloader_service
     from services.downloader_service import (
         detect_platform,
         extract_media_url,
         is_media_url,
+        validate_media_target_url,
     )
     from services.cookie_service import (
         delete_cookie_file,
@@ -366,17 +409,34 @@ async def test_downloader_and_cookies():
     yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     ig_url = "https://www.instagram.com/reel/C8xyz123/"
     sp_url = "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
+    tiktok_url = "https://www.tiktok.com/@creator/video/123"
+    soundcloud_url = "https://soundcloud.com/artist/track"
+    twitter_url = "https://x.com/user/status/123"
     regular_text = "سلام، این یک متن عادی است."
+
+    async def validate_public_url(url, *, resolve_dns):
+        return url
+
+    monkeypatch.setattr(downloader_service, "validate_public_https_url", validate_public_url)
 
     assert is_media_url(yt_url) is True
     assert is_media_url(ig_url) is True
     assert is_media_url(sp_url) is True
+    assert is_media_url(tiktok_url) is True
+    assert is_media_url(soundcloud_url) is True
+    assert is_media_url(twitter_url) is True
     assert is_media_url(regular_text) is False
 
     assert detect_platform(yt_url) == "youtube"
     assert detect_platform(ig_url) == "instagram"
     assert detect_platform(sp_url) == "spotify"
-    assert detect_platform("https://soundcloud.com/artist/track") == "generic"
+    assert detect_platform(tiktok_url) == "tiktok"
+    assert detect_platform(soundcloud_url) == "soundcloud"
+    assert detect_platform(twitter_url) == "twitter"
+    assert await validate_media_target_url(tiktok_url) == tiktok_url
+    assert await validate_media_target_url(soundcloud_url) == soundcloud_url
+    assert await validate_media_target_url(twitter_url) == twitter_url
+    assert await validate_media_target_url("https://evil-tiktok.com/video") is None
 
     assert extract_media_url(f"Check this: {yt_url} cool!") == yt_url
 
@@ -395,8 +455,47 @@ async def test_downloader_and_cookies():
     assert status_after["has_cookie"] is False
 
 
-async def test_prerequisites_and_captcha():
-    from handlers.handler_helpers.message_helpers.media_handler import check_user_prerequisites
+async def test_media_download_to_telegram_without_bale(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from handlers.handler_helpers.message_helpers import media_handler
+
+    user_id = 990001
+    token = "telegram-upload-test"
+    file_path = tmp_path / "download.mp4"
+    file_path.write_bytes(b"video")
+    media_handler._PENDING_DOWNLOADS[token] = {
+        "user_id": user_id,
+        "url": "https://example.com/video",
+        "platform": "generic",
+        "qualities": ["720"],
+        "quality": "720",
+    }
+
+    monkeypatch.setattr(model_async, "get_bale_id", AsyncMock(side_effect=AssertionError("Bale ID must not be required")))
+    monkeypatch.setattr(model_async, "get_bale_token", AsyncMock(side_effect=AssertionError("Bale token must not be required")))
+    monkeypatch.setattr(model_async, "commit_download_quota", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        media_handler,
+        "get_quota_details",
+        AsyncMock(return_value={"is_unlimited": True, "remaining_mb": 100}),
+    )
+    monkeypatch.setattr(media_handler, "reserve_download_quota", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        media_handler.downloader_service,
+        "download_media",
+        AsyncMock(return_value=(str(file_path), "Test video", 5)),
+    )
+
+    callback = DummyCallback()
+    await media_handler.execute_media_download(callback, user_id, token, destination="telegram")
+
+    assert len(callback.message.uploads) == 1
+    assert callback.message.uploads[0][1]["caption"] == "Test video"
+    assert not file_path.exists()
+
+
+async def test_media_destinations_and_captcha(monkeypatch):
+    from handlers.handler_helpers.message_helpers.media_handler import _get_media_destinations
     from services.captcha_service import generate_captcha
     from handlers.handler_helpers.message_helpers.captcha_handler import (
         record_captcha_failure,
@@ -409,23 +508,62 @@ async def test_prerequisites_and_captcha():
     dummy_user = 666000000 + int(time.time() * 1000 % 100000)
     await model_async.add_user(dummy_user)
 
-    # Missing Bale ID -> should return False
-    msg = DummyMessage("test")
-    assert await check_user_prerequisites(msg, dummy_user) is False
+    await model_async.set_split_upload_enabled(False)
+    assert await _get_media_destinations(dummy_user) == [("📤 آپلود در تلگرام", "telegram")]
 
-    # Set Bale ID only -> still False (missing token)
     await model_async.set_bale_id(dummy_user, 123456)
-    assert await check_user_prerequisites(msg, dummy_user) is False
-
-    # Set Bale Token only -> still False (missing S3)
     await model_async.set_bale_token(dummy_user, "123456:abcdef")
-    assert await check_user_prerequisites(msg, dummy_user) is False
+    assert await _get_media_destinations(dummy_user) == [
+        ("📤 آپلود در تلگرام", "telegram"),
+        ("📨 ارسال به بله", "bale"),
+    ]
 
-    # Set S3 Access Key & Secret Key & Endpoint -> should return True
     await model_async.set_access_key(dummy_user, "access123")
     await model_async.set_secret_key(dummy_user, "secret123")
     await model_async.set_s3_endpoint(dummy_user, "https://s3.ir-thr-at1.arvanstorage.ir")
-    assert await check_user_prerequisites(msg, dummy_user) is True
+    assert await _get_media_destinations(dummy_user) == [
+        ("📤 آپلود در تلگرام", "telegram"),
+        ("📨 ارسال به بله", "bale"),
+        ("☁️ آپلود روی S3 آروان", "s3"),
+    ]
+    await model_async.set_split_upload_enabled(True)
+    assert await _get_media_destinations(dummy_user) == [
+        ("📤 آپلود در تلگرام", "telegram"),
+        ("📦 ارسال به بله (پارت ZIP برای فایل بزرگ)", "bale"),
+        ("☁️ آپلود روی S3 آروان", "s3"),
+    ]
+    await model_async.set_split_upload_enabled(False)
+
+    from unittest.mock import AsyncMock
+    from handlers.handler_helpers.message_helpers import large_file_handler
+
+    monkeypatch_model = {
+        "get_access_key": AsyncMock(return_value="access"),
+        "get_secret_key": AsyncMock(return_value="secret"),
+        "get_s3_endpoint": AsyncMock(return_value="https://s3.example.com"),
+    }
+    for name, mock in monkeypatch_model.items():
+        monkeypatch.setattr(model_async, name, mock)
+    monkeypatch.setattr(model_async, "is_split_upload_enabled", lambda: True)
+    prompt_message = DummyMessage("large file")
+    try:
+        assert await large_file_handler.handle_large_message(prompt_message, dummy_user, 50_000_000)
+        buttons = [
+            button
+            for row in prompt_message.reply_markup.inline_keyboard
+            for button in row
+        ]
+        assert any("آپلود روی S3" in button.text for button in buttons)
+        assert any("پارت‌های ZIP" in button.text for button in buttons)
+    finally:
+        large_file_handler._PENDING_FORWARDS.clear()
+
+    for name, mock in monkeypatch_model.items():
+        monkeypatch.setattr(model_async, name, AsyncMock(return_value=None))
+    monkeypatch.setattr(model_async, "is_split_upload_enabled", lambda: False)
+    no_destination_message = DummyMessage("large file")
+    assert await large_file_handler.handle_large_message(no_destination_message, dummy_user, 50_000_000)
+    assert "از مدیر بخواهید ارسال ZIP تکه‌ای را فعال کند" in no_destination_message.replied[0]
 
     # 5 Difficulty levels test
     for diff in range(1, 6):

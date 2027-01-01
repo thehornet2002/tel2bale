@@ -8,7 +8,7 @@ import time
 from pyrogram.types import CallbackQuery, Message
 import config
 from db import model_async
-from services import downloader_service, s3_service
+from services import archive_service, downloader_service, s3_service
 from services.bale_service import bale_bot
 from services.cookie_service import (
     delete_cookie_file,
@@ -21,6 +21,7 @@ from utils.keyboards import (
     build_back_keyboard,
     build_back_management_keyboard,
     build_cancel_reply_keyboard,
+    build_delivery_destination_keyboard,
     build_captcha_keyboard,
     build_media_quality_keyboard,
 )
@@ -39,65 +40,11 @@ def _clean_expired_downloads() -> None:
         _PENDING_DOWNLOADS.pop(k, None)
 
 
-async def check_user_prerequisites(message: Message, user_id: int) -> bool:
-    """
-    Ensure the user has configured:
-    1. Bale numeric ID
-    2. Bale bot token
-    3. Arvan S3 credentials (access key, secret key, and endpoint)
-    before performing any download or media processing.
-    """
-    bale_id = await model_async.get_bale_id(user_id)
-    if not bale_id:
-        await model_async.set_state(user_id, "home")
-        await message.reply_text(
-            "⚠️ **پیش‌نیاز تکمیل نشده است:**\n"
-            "ابتدا باید **شناسه عددی بله** خود را در ربات تنظیم کنید.\n\n"
-            "از دکمه «تنظیم ID عددی بله» در منوی اصلی استفاده نمایید.",
-            reply_markup=build_back_keyboard()
-        )
-        return False
-
-    bot_token = await model_async.get_bale_token(user_id)
-    if not bot_token:
-        await model_async.set_state(user_id, "home")
-        await message.reply_text(
-            "⚠️ **پیش‌نیاز تکمیل نشده است:**\n"
-            "ابتدا باید **توکن ربات بله (Bot Token)** خود را در ربات تنظیم کنید.\n\n"
-            "از دکمه «تنظیم Bot Token بله» در منوی اصلی استفاده نمایید.",
-            reply_markup=build_back_keyboard()
-        )
-        return False
-
-    access_key = await model_async.get_access_key(user_id)
-    secret_key = await model_async.get_secret_key(user_id)
-    s3_endpoint = await model_async.get_s3_endpoint(user_id)
-
-    if not access_key or not secret_key or not s3_endpoint:
-        await model_async.set_state(user_id, "home")
-        await message.reply_text(
-            "⚠️ **پیش‌نیاز تکمیل نشده است (فضای ابری آروان):**\n"
-            "برای ذخیره‌سازی، دانلود و انتقال فایل‌ها باید اطلاعات **S3 آروان** (Access Key, Secret Key و Endpoint) خود را وارد کنید.\n\n"
-            "از دکمه «تنظیم Access Key و Secret Key برای S3» در منوی اصلی استفاده نمایید.",
-            reply_markup=build_back_keyboard()
-        )
-        return False
-
-    return True
-
-
 async def handle_media_link_request(message: Message, user_id: int, raw_url: str) -> bool:
     """
     Process recognized media URL (YouTube, Instagram, Spotify, etc.).
-    First checks prerequisites (Bale ID, Bale Token, and S3).
-    Then checks Captcha (Cloudflare Turnstile or fallback) if enabled.
-    Finally fetches media formats and presents interactive quality options.
+    Applies download captcha when enabled, then presents quality and delivery choices.
     """
-    # 1. Check prerequisites first
-    has_prereqs = await check_user_prerequisites(message, user_id)
-    if not has_prereqs:
-        return True
-
     url = downloader_service.extract_media_url(raw_url) or raw_url.strip()
 
     # 2. Check if Captcha is enabled for media downloads (and user is not an admin)
@@ -151,6 +98,9 @@ async def prompt_media_quality_selection(message: Message, user_id: int, url: st
         "youtube": "یوتیوب (YouTube)",
         "instagram": "اینستاگرام (Instagram)",
         "spotify": "اسپاتیفای (Spotify)",
+        "tiktok": "تیک‌تاک (TikTok)",
+        "soundcloud": "ساندکلاد (SoundCloud)",
+        "twitter": "توییتر / ایکس (X)",
         "generic": "وب‌سایت چندرسانه‌ای",
     }
     platform_label = platform_names.get(info["platform"], info["platform"])
@@ -165,7 +115,7 @@ async def prompt_media_quality_selection(message: Message, user_id: int, url: st
         f"🎬 **{info['title']}**\n"
         f"🌐 پلتفرم: **{platform_label}**"
         f"{duration_str}\n\n"
-        "کیفیت مورد نظر خود را جهت دانلود و ارسال به بله انتخاب فرمایید:"
+        "کیفیت را انتخاب کنید؛ سپس می‌توانید مقصد ارسال را تعیین نمایید:"
     )
 
     kb = build_media_quality_keyboard(token, info["platform"], info["qualities"])
@@ -178,8 +128,30 @@ async def prompt_media_quality_selection(message: Message, user_id: int, url: st
     return True
 
 
-async def execute_media_download(callback: CallbackQuery, user_id: int, token: str, quality: str) -> None:
-    """Download selected format, check quota, and forward media to Bale."""
+async def _get_media_destinations(user_id: int) -> list[tuple[str, str]]:
+    destinations = [("📤 آپلود در تلگرام", "telegram")]
+    bale_id = await model_async.get_bale_id(user_id)
+    bot_token = await model_async.get_bale_token(user_id)
+    access_key = await model_async.get_access_key(user_id)
+    secret_key = await model_async.get_secret_key(user_id)
+    endpoint = await model_async.get_s3_endpoint(user_id)
+
+    if bale_id and bot_token:
+        bale_label = "📦 ارسال به بله (پارت ZIP برای فایل بزرگ)" if model_async.is_split_upload_enabled() else "📨 ارسال به بله"
+        destinations.append((bale_label, "bale"))
+        if access_key and secret_key and endpoint:
+            destinations.append(("☁️ آپلود روی S3 آروان", "s3"))
+    return destinations
+
+
+async def execute_media_download(
+    callback: CallbackQuery,
+    user_id: int,
+    token: str,
+    quality: str | None = None,
+    destination: str | None = None,
+) -> None:
+    """Download the selected format and deliver it to the chosen destination."""
     data = _PENDING_DOWNLOADS.get(token)
     if not data:
         await callback.answer("درخواست منقضی شده است. لطفاً مجدداً لینک را ارسال فرمایید.", show_alert=True)
@@ -189,25 +161,71 @@ async def execute_media_download(callback: CallbackQuery, user_id: int, token: s
         await callback.answer("این درخواست متعلق به حساب شما نیست.", show_alert=True)
         return
 
-    # Server-side quality parameter validation against allowed values
+    if destination is not None and data.get("processing"):
+        await callback.answer("این درخواست در حال پردازش است.", show_alert=True)
+        return
+
+    if destination is None:
+        valid_qualities = set(str(q) for q in data.get("qualities", []))
+        valid_qualities.update({"audio", "128k", "192k", "320k", "best"})
+        if quality not in valid_qualities:
+            logger.warning(f"[MEDIA] Rejected invalid quality parameter: {quality}")
+            await callback.answer("کیفیت درخواستی نامعتبر است.", show_alert=True)
+            return
+        data["quality"] = quality
+        destinations = await _get_media_destinations(user_id)
+        await callback.answer()
+        await callback.message.edit_text(
+            "مقصد ارسال فایل دانلودشده را انتخاب کنید:",
+            reply_markup=build_delivery_destination_keyboard(token, destinations),
+        )
+        return
+
+    if destination not in {"telegram", "bale", "bale_parts", "s3"}:
+        await callback.answer("مقصد انتخاب‌شده نامعتبر است.", show_alert=True)
+        return
+
+    quality = data.get("quality")
     valid_qualities = set(str(q) for q in data.get("qualities", []))
     valid_qualities.update({"audio", "128k", "192k", "320k", "best"})
     if quality not in valid_qualities:
-        logger.warning(f"[MEDIA] Rejected invalid quality parameter: {quality}")
         await callback.answer("کیفیت درخواستی نامعتبر است.", show_alert=True)
         return
 
-    # Double check prerequisites
-    has_prereqs = await check_user_prerequisites(callback.message, user_id)
-    if not has_prereqs:
+    if destination == "bale_parts" and not model_async.is_split_upload_enabled():
+        await callback.answer("ارسال ZIP تکه‌ای توسط مدیر غیرفعال شده است.", show_alert=True)
         return
 
-    bale_id = await model_async.get_bale_id(user_id)
-    bot_token = await model_async.get_bale_token(user_id)
+    data["processing"] = True
+    try:
+        bale_id = await model_async.get_bale_id(user_id) if destination != "telegram" else None
+        bot_token = await model_async.get_bale_token(user_id) if destination != "telegram" else None
+        s3_credentials = None
+        if destination == "s3":
+            s3_credentials = (
+                await model_async.get_access_key(user_id),
+                await model_async.get_secret_key(user_id),
+                await model_async.get_s3_endpoint(user_id),
+            )
+        quota_info = await get_quota_details(user_id)
+    except Exception as error:
+        data["processing"] = False
+        logger.error(f"[MEDIA] Could not validate delivery settings for user {user_id}: {error}")
+        await callback.answer("خطا در بررسی تنظیمات ارسال. لطفاً کمی بعد دوباره تلاش کنید.", show_alert=True)
+        return
+
+    if destination != "telegram" and (not bale_id or not bot_token):
+        data["processing"] = False
+        await callback.answer("شناسه بله یا توکن ربات بله تنظیم نشده است.", show_alert=True)
+        return
+    if destination == "s3" and not all(s3_credentials):
+        data["processing"] = False
+        await callback.answer("تنظیمات S3 آروان کامل نیست.", show_alert=True)
+        return
 
     # Check remaining quota before downloading
-    quota_info = await get_quota_details(user_id)
     if not quota_info["is_unlimited"] and quota_info["remaining_mb"] <= 1.0:
+        data["processing"] = False
         await callback.answer("سقف حجم دانلود شما به اتمام رسیده است.", show_alert=True)
         return
 
@@ -228,6 +246,7 @@ async def execute_media_download(callback: CallbackQuery, user_id: int, token: s
         )
     except Exception as e:
         logger.error(f"[DOWNLOADER] Download execution failed for user {user_id}: {e}")
+        _PENDING_DOWNLOADS.pop(token, None)
         try:
             await callback.message.edit_text(
                 "❌ خطا در دانلود رسانه. لطفاً از صحت لینک اطمینان حاصل کرده و مجدداً تلاش فرمایید.",
@@ -238,16 +257,53 @@ async def execute_media_download(callback: CallbackQuery, user_id: int, token: s
         return
 
     file_size_mb = file_size / (1024 * 1024)
+    if destination == "bale" and file_size > config.MAX_FILE_SIZE:
+        if model_async.is_split_upload_enabled():
+            destination = "bale_parts"
+        else:
+            destination = "s3"
+
+    if destination == "s3":
+        access_key = await model_async.get_access_key(user_id)
+        secret_key = await model_async.get_secret_key(user_id)
+        endpoint = await model_async.get_s3_endpoint(user_id)
+        if not access_key or not secret_key or not endpoint:
+            try:
+                os.remove(file_path)
+            except OSError as error:
+                logger.error(f"[MEDIA] Could not remove download without a valid S3 destination: {error}")
+            await callback.message.edit_text(
+                "❌ حجم فایل از سقف ارسال مستقیم بیشتر است؛ برای ادامه S3 را تنظیم کنید یا از مدیر بخواهید ارسال ZIP تکه‌ای را فعال کند.",
+                reply_markup=build_back_keyboard(),
+            )
+            _PENDING_DOWNLOADS.pop(token, None)
+            return
+
     res_id = f"res_{token}"
 
     # Atomic quota reservation with tracked reservation ID
-    has_quota = await reserve_download_quota(user_id, file_size, reservation_id=res_id)
-    if not has_quota:
-        if os.path.exists(file_path):
+    try:
+        has_quota = await reserve_download_quota(user_id, file_size, reservation_id=res_id)
+    except Exception as e:
+        logger.error(f"[MEDIA] Quota reservation failed for user {user_id}: {e}")
+        if file_path and os.path.exists(file_path):
             try:
                 os.remove(file_path)
-            except Exception:
-                pass
+            except OSError as cleanup_error:
+                logger.error(f"[MEDIA] Could not remove unreserved download {file_path}: {cleanup_error}")
+        _PENDING_DOWNLOADS.pop(token, None)
+        await callback.message.edit_text(
+            "❌ بررسی سهمیه دانلود ناموفق بود. لطفاً کمی بعد دوباره تلاش کنید.",
+            reply_markup=build_back_keyboard(),
+        )
+        return
+
+    if not has_quota:
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError as error:
+                logger.error(f"[MEDIA] Could not remove rejected download {file_path}: {error}")
         try:
             await callback.message.edit_text(
                 f"❌ حجم فایل دانلودشده ({file_size_mb:.1f} MB) از سقف مجاز باقیمانده شما بیشتر است.\nارسال به بله لغو شد.",
@@ -255,20 +311,43 @@ async def execute_media_download(callback: CallbackQuery, user_id: int, token: s
             )
         except Exception:
             pass
+        _PENDING_DOWNLOADS.pop(token, None)
         return
 
+    part_paths: list[str] = []
     try:
         await callback.message.edit_text(
-            f"⏳ دانلود کامل شد ({file_size_mb:.1f} MB).\nدر حال آماده‌سازی و ارسال به پیام‌رسان بله..."
+            f"⏳ دانلود کامل شد ({file_size_mb:.1f} MB).\nدر حال آماده‌سازی مقصد انتخاب‌شده..."
         )
     except Exception:
         pass
 
-    # Send to Bale or S3
     try:
-        if file_size <= config.MAX_FILE_SIZE:
+        if destination == "telegram":
             ext = os.path.splitext(file_path)[1].lower()
-            if ext in (".mp3", ".m4a", ".ogg", ".wav", ".aac") or quality in ("audio", "320k", "192k", "128k"):
+            if ext in (".mp3", ".m4a", ".ogg", ".wav", ".aac"):
+                await callback.message.reply_audio(file_path, caption=title[:1024])
+            elif ext in (".mp4", ".mkv", ".mov", ".webm"):
+                await callback.message.reply_video(file_path, caption=title[:1024])
+            else:
+                await callback.message.reply_document(file_path, caption=title[:1024])
+        elif destination == "bale_parts":
+            max_part_size = max(
+                1024,
+                min(config.MAX_FILE_SIZE or 20 * 1024 * 1024, 45 * 1024 * 1024) - 64 * 1024,
+            )
+            part_paths = archive_service.create_zip_parts(file_path, max_part_size)
+            for index, part_path in enumerate(part_paths, start=1):
+                await bale_bot.send_document(
+                    bot_token,
+                    bale_id,
+                    part_path,
+                    filename=f"part-{index:04d}.zip",
+                    caption=f"🎬 {title[:180]}\n📦 پارت {index}/{len(part_paths)}",
+                )
+        elif destination == "bale":
+            ext = os.path.splitext(file_path)[1].lower()
+            if ext in (".mp3", ".m4a", ".ogg", ".wav", ".aac"):
                 await bale_bot.send_audio(bot_token, bale_id, file_path, caption=title[:255])
             elif ext in (".mp4", ".mkv", ".mov", ".webm"):
                 await bale_bot.send_video(bot_token, bale_id, file_path, caption=title[:255])
@@ -278,18 +357,14 @@ async def execute_media_download(callback: CallbackQuery, user_id: int, token: s
                     bale_id,
                     file_path,
                     filename=os.path.basename(file_path),
-                    caption=title[:255]
+                    caption=title[:255],
                 )
-        else:
-            # S3 Upload
+        elif destination == "s3":
             access_key = await model_async.get_access_key(user_id)
             secret_key = await model_async.get_secret_key(user_id)
             endpoint = await model_async.get_s3_endpoint(user_id)
             if not access_key or not secret_key or not endpoint:
-                raise RuntimeError(
-                    f"حجم فایل ({file_size_mb:.1f} MB) از سقف ارسال مستقیم بزرگتر است و فضای S3 تنظیم نشده است."
-                )
-
+                raise RuntimeError("تنظیمات S3 آروان کامل نیست.")
             s3_conn = await s3_service.create_connection(access_key, secret_key)
             link = await s3_service.upload_file(
                 session=s3_conn,
@@ -297,11 +372,12 @@ async def execute_media_download(callback: CallbackQuery, user_id: int, token: s
                 endpoint_url=endpoint,
                 user_id=user_id,
             )
-
+            file_path = None
             bale_caption = f"🎬 {title}\n📦 حجم: {file_size_mb:.1f} MB\n🔗 لینک دانلود مستقیم (۱۵ دقیقه‌ای):\n{link}"
             await bale_bot.send_message(bot_token, bale_id, bale_caption)
+        else:
+            raise ValueError("مقصد ارسال نامعتبر است.")
 
-        # Finalize and commit quota reservation so it cannot be rolled back
         await model_async.commit_download_quota(res_id)
 
     except s3_service.S3StorageQuotaExceeded:
@@ -328,18 +404,19 @@ async def execute_media_download(callback: CallbackQuery, user_id: int, token: s
             pass
         return
     finally:
-        if os.path.exists(file_path):
+        archive_service.remove_files(part_paths)
+        if file_path and os.path.exists(file_path):
             try:
                 os.remove(file_path)
-            except Exception:
-                pass
+            except OSError as error:
+                logger.error(f"[MEDIA] Could not remove downloaded media {file_path}: {error}")
         _PENDING_DOWNLOADS.pop(token, None)
 
     updated_quota = await get_quota_details(user_id)
     remaining_txt = "نامحدود ♾" if updated_quota["is_unlimited"] else f"{updated_quota['remaining_mb']:.1f} MB"
 
     success_text = (
-        "✅ **فایل با موفقیت دانلود و به بله ارسال شد!**\n\n"
+        f"✅ **فایل با موفقیت دانلود و ارسال شد ({destination})!**\n\n"
         f"🎬 عنوان: **{title}**\n"
         f"📦 حجم مصرف‌شده: **{file_size_mb:.2f} مگابایت**\n"
         f"📊 سهمیه باقیمانده شما: **{remaining_txt}**"
